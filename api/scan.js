@@ -1,11 +1,15 @@
 // Vercel serverless function: reads a restaurant receipt photo with Google Gemini.
 // The key lives only in Vercel's environment variables (GEMINI_API_KEY), never in the page.
 // The photo is sent to Gemini to be read and is not stored anywhere by us.
+// Speed: "thinking" is switched off (falls back if a model doesn't accept that), each Gemini call has a time limit,
+// and the second "re-check" read only happens when there is time left.
 // Self-check: if the lines don't add up to the printed subtotal, Gemini is asked once more to re-read.
 
-const MAX_IMAGE_CHARS = 4_000_000; // ~3 MB of base64, under Vercel's 4.5 MB body limit
+const MAX_IMAGE_CHARS = 4_000_000;   // ~3 MB of base64, under Vercel's 4.5 MB body limit
+const CALL_LIMIT_MS = 40_000;        // one Gemini call
+const RECHECK_IF_UNDER_MS = 15_000;  // only re-read if the first read was quick
 const SHAPE = `{"items":[{"receipt_name":string,"name":string|null,"qty":number,"unit_price":number,"line_total":number}],
- "subtotal":number|null,"tax_percent":number|null,"service_percent":number|null,"delivery":number|null,"total":number|null}`;
+ "subtotal":number|null,"tax_percent":number|null,"tax_amount":number|null,"service_percent":number|null,"service_amount":number|null,"delivery":number|null,"total":number|null}`;
 
 function prompt(names) {
   return `You read restaurant and delivery receipts, usually from Egypt, in Arabic or English.
@@ -20,12 +24,12 @@ Rules:
   (match across Arabic/English, spelling differences such as ة/ه and ا/ى, and abbreviations). If nothing in the list matches, use null.
   List: ${JSON.stringify(names)}
 - subtotal: the food subtotal printed before service/tax (الإجمالي الفرعي / Subtotal), or null.
-- tax_percent: VAT / ضريبة as a percent of the food subtotal. If only an amount is printed, compute the percent.
-- service_percent: service charge / خدمة as a percent of the food subtotal, computed the same way.
+- Tax (VAT / ضريبة): if a percent is printed, put it in tax_percent. If only a money amount is printed, put it in tax_amount and leave tax_percent null.
+- Service (خدمة / رسوم خدمة / service charge): same rule, service_percent or service_amount.
 - delivery: delivery fee amount (توصيل / ديليفري), or null.
 - total: the final total printed on the receipt, or null.
 - Write numbers as plain numbers (convert Arabic digits). Ignore anything that is not food, drink or one of these fees.
-- If the photo is not a receipt or cannot be read, return {"items":[],"subtotal":null,"tax_percent":null,"service_percent":null,"delivery":null,"total":null}.`;
+- If the photo is not a receipt or cannot be read, return {"items":[]}.`;
 }
 
 function n(v) {
@@ -33,16 +37,25 @@ function n(v) {
   return isFinite(x) && x >= 0 ? Math.round(x * 100) / 100 : null;
 }
 
+async function post(key, model, payload) {
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), CALL_LIMIT_MS);
+  try {
+    return await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(payload), signal: ctl.signal
+    });
+  } finally { clearTimeout(timer); }
+}
+
 async function callGemini(key, parts) {
   const models = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
-  const payload = { contents: [{ parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
-  let r, status = 0;
+  const base = { contents: [{ parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
+  const fast = { ...base, generationConfig: { ...base.generationConfig, thinkingConfig: { thinkingBudget: 0 } } };
+  let r = null, status = 0;
   for (const model of models) {
     try {
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(payload)
-      });
-    } catch { status = 503; r = null; continue; }
+      r = await post(key, model, fast);
+      if (r.status === 400) r = await post(key, model, base); // model doesn't accept "thinking off": ask normally
+    } catch (e) { status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status); continue; }
     status = r.status;
     if (r.status === 404) continue; // model name not available, try the next one
     break;
@@ -54,9 +67,9 @@ async function callGemini(key, parts) {
   try {
     const j = await r.json();
     const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
-      .map(p => p.text || '').join('').replace(/^```(json)?|```$/g, '').trim();
+      .filter(p => !p.thought).map(p => p.text || '').join('').replace(/^```(json)?|```$/g, '').trim();
     return { status: 200, out: JSON.parse(text) };
-  } catch { return { status: 502 }; }
+  } catch (e) { console.error('gemini parse failed', e && e.message); return { status: 502 }; }
 }
 
 function clean(out, known) {
@@ -69,8 +82,8 @@ function clean(out, known) {
   return {
     items,
     subtotal: n(out && out.subtotal),
-    tax_percent: n(out && out.tax_percent),
-    service_percent: n(out && out.service_percent),
+    tax_percent: n(out && out.tax_percent), tax_amount: n(out && out.tax_amount),
+    service_percent: n(out && out.service_percent), service_amount: n(out && out.service_amount),
     delivery: n(out && out.delivery),
     total: n(out && out.total)
   };
@@ -78,7 +91,10 @@ function clean(out, known) {
 const sumOf = r => Math.round(r.items.reduce((a, x) => a + x.unit_price * x.qty, 0) * 100) / 100;
 function expectedFood(r) {
   if (r.subtotal) return r.subtotal;
-  if (r.total) return Math.round(((r.total - (r.delivery || 0)) / (1 + ((r.tax_percent || 0) + (r.service_percent || 0)) / 100)) * 100) / 100;
+  if (r.total) {
+    const fixed = (r.delivery || 0) + (r.tax_percent ? 0 : r.tax_amount || 0) + (r.service_percent ? 0 : r.service_amount || 0);
+    return Math.round(((r.total - fixed) / (1 + ((r.tax_percent || 0) + (r.service_percent || 0)) / 100)) * 100) / 100;
+  }
   return null;
 }
 const gap = r => { const e = expectedFood(r); return e == null ? 0 : Math.abs(sumOf(r) - e); };
@@ -88,7 +104,7 @@ module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return res.status(500).json({ error: 'قراءة الفاتورة مش متفعّلة دلوقتي، ضيف الأصناف بإيدك' });
+  if (!key) return res.status(500).json({ error: 'قراءة الفاتورة مش متفعّلة دلوقتي، ضيف الأصناف بإيدك', code: 'nokey' });
 
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body || '{}'); } catch { body = {}; } }
@@ -98,9 +114,9 @@ module.exports = async (req, res) => {
     : [];
 
   if (typeof image !== 'string' || !image || image.length > MAX_IMAGE_CHARS || !/^[A-Za-z0-9+/=]+$/.test(image.slice(0, 200)))
-    return res.status(400).json({ error: 'الصورة مش واضحة أو كبيرة أوي، جرّب تاني' });
+    return res.status(400).json({ error: 'الصورة مش واضحة أو كبيرة أوي، جرّب تاني', code: 'image' });
   if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(mime))
-    return res.status(400).json({ error: 'نوع الصورة مش مدعوم' });
+    return res.status(400).json({ error: 'نوع الصورة مش مدعوم', code: 'mime' });
 
   const known = new Set(names);
   const img = { inline_data: { mime_type: mime, data: image } };
@@ -108,13 +124,15 @@ module.exports = async (req, res) => {
   const t0 = Date.now();
   const first = await callGemini(key, [{ text: prompt(names) }, img]);
   if (first.status !== 200) {
-    if (first.status === 429) return res.status(429).json({ error: 'الخدمة مشغولة دلوقتي، جرّب كمان دقيقة أو ضيف الأصناف بإيدك' });
-    return res.status(502).json({ error: 'معرفناش نقرا الفاتورة دلوقتي، جرّب صورة أوضح أو ضيف الأصناف بإيدك' });
+    if (first.status === 429) return res.status(429).json({ error: 'الخدمة مشغولة دلوقتي، جرّب كمان دقيقة أو ضيف الأصناف بإيدك', code: 'busy' });
+    if (first.status === 504) return res.status(504).json({ error: 'القراية أخدت وقت طويل. جرّب تاني، أو صوّر الفاتورة أقرب', code: 'slow' });
+    if (first.status === 400 || first.status === 403) return res.status(502).json({ error: 'فيه مشكلة في مفتاح Gemini. اتأكد منه في إعدادات Vercel', code: 'key' + first.status });
+    return res.status(502).json({ error: 'معرفناش نقرا الفاتورة دلوقتي، جرّب تاني أو ضيف الأصناف بإيدك', code: 'g' + first.status });
   }
   let best = clean(first.out, known); let rechecked = false;
 
-  // Self-check: lines must add up to the printed subtotal. If not, ask once more with the numbers.
-  if (best.items.length && gap(best) > 1 && Date.now() - t0 < 25000) {
+  // Self-check: lines must add up to the printed subtotal. If not, and there's time, ask once more with the numbers.
+  if (best.items.length && gap(best) > 1 && Date.now() - t0 < RECHECK_IF_UNDER_MS) {
     rechecked = true;
     const note = `You read this receipt before and got these lines: ${JSON.stringify(best.items.map(x => [x.receipt_name, x.qty, x.unit_price]))}.
 They add up to ${sumOf(best)}, but the food subtotal on the receipt is ${expectedFood(best)}.
@@ -125,5 +143,5 @@ ${prompt(names)}`;
     if (second.status === 200) { const c = clean(second.out, known); if (c.items.length && gap(c) < gap(best)) best = c; }
   }
 
-  return res.status(200).json({ ...best, sum: sumOf(best), expected: expectedFood(best), rechecked });
+  return res.status(200).json({ ...best, sum: sumOf(best), expected: expectedFood(best), rechecked, ms: Date.now() - t0 });
 };
