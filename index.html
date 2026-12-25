@@ -284,6 +284,17 @@ textarea.input{resize:vertical;min-height:84px}
 .gp-comic .small{line-height:1.3;text-align:center;color:var(--on-ink)}
 .gp-comic[aria-pressed="true"] .small{color:var(--yellow);font-weight:600}
 .gp-photo{position:relative;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:26px 18px;border-radius:24px;border:2px dashed rgba(255,255,255,.25);background:rgba(255,255,255,.05);color:#fff;cursor:pointer}
+.inst-card{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1.5px dashed var(--orange)}
+.inst-icon{border-radius:14px;flex:none;box-shadow:0 2px 6px rgba(0,0,0,.12)}
+.inst-n{width:30px;height:30px;border-radius:50%;background:var(--orange);color:#fff;display:grid;place-items:center;font-family:var(--display);font-size:17px;flex:none;padding-top:3px}
+.st-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.st-tile{display:flex;flex-direction:column;gap:2px;text-align:right;padding:14px}
+.st-bars{display:flex;align-items:flex-end;gap:3px;height:150px;direction:ltr}
+.st-bar{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
+.st-bar i{display:block;width:100%;border-radius:5px 5px 2px 2px;min-height:2px}
+.st-v{font-size:10px;color:var(--muted);height:14px}
+.st-l{font-size:10px;color:var(--muted);height:14px;white-space:nowrap}
+@media (min-width:700px){.st-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 </style>
 <script>(function(){var t;try{t=localStorage.getItem("hk_theme")}catch(e){}if(t!=="dark"&&t!=="light")t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t;})();</script>
 </head>
@@ -594,6 +605,7 @@ V.home = () => {
     <div class="tk" style="background:#fff;left:50%;top:20px;transform:translateX(-50%) rotate(-2deg);z-index:1"><span class="small">ماريو</span><b>عليك ${egp(244.4)}</b></div>
     <span class="cap">٦ أصحاب · فاتورة واحدة · صفر خناق</span>
   </div>
+  ${installCard()}
   ${recent.length ? `<div class="stack"><h3 style="font-family:var(--body);font-weight:600;font-size:16px">آخر القعدات</h3>
     ${recent.map(([code, r], i) => `<button class="card row" data-open="${code}" style="text-align:start">
       <span class="pill ${r.role === 'host' ? 'orange' : 'mint'}">${r.role === 'host' ? 'هوست' : 'عضو'}</span>
@@ -780,12 +792,70 @@ function priceDraft() {
   return d;
 }
 function draftLeft() { const d = priceDraft(); let n = 0; for (const o of S.orders) if (o.status === 'active') (d[o.id] || []).forEach(p => { if (String(p ?? '').trim() === '') n++; }); return n; }
+/* ---------- Receipt scan: photo -> /api/scan (Gemini) -> fills prices + bill extras ---------- */
+function scanCard() {
+  const busy = S.scanning;
+  return `<label class="card row" style="cursor:${busy ? 'wait' : 'pointer'};background:var(--orange-soft);border-color:var(--orange-soft)">
+    <input type="file" accept="image/*" capture="environment" data-scan="1" hidden ${busy ? 'disabled' : ''}>
+    <span class="pill ${busy ? 'mint' : 'orange'}" style="background:${busy ? '' : '#fff'}">${busy ? 'بنقرا الفاتورة…' : 'صوّر'}</span>
+    <span class="stack" style="gap:2px;text-align:right"><b>📷 صوّر الفاتورة</b><span class="muted small">وإحنا نملا الأسعار والضريبة والخدمة لوحدنا</span></span>
+  </label>
+  <p class="muted small" style="text-align:center;margin:-4px 0 0">الصورة بتتبعت لـ Google Gemini عشان تتقري، ومبنحفظهاش. راجع الأرقام قبل ما تكمّل.</p>`;
+}
+function shrinkImage(file, max = 1600) {
+  return new Promise((ok, bad) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.82).split(',')[1]);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error('مقدرناش نفتح الصورة، جرّب تاني')); };
+    img.src = url;
+  });
+}
+async function scanReceipt(file) {
+  if (!file || S.scanning) return;
+  S.scanCount = (S.scanCount || 0) + 1;
+  if (S.scanCount > 6) { toast('كفاية صور للقعدة دي، كمّل بإيدك'); return; }
+  S.scanning = true; render();
+  try {
+    const image = await shrinkImage(file);
+    const names = [...new Set(S.orders.filter(o => o.status === 'active').flatMap(o => (o.items || []).map(it => it.n)))];
+    const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image, mime: 'image/jpeg', names }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'معرفناش نقرا الفاتورة، اكتب الأسعار بإيدك');
+    const map = {}; for (const x of j.items || []) if (x.name && num(x.unit_price) > 0 && map[x.name] == null) map[x.name] = num(x.unit_price);
+    let filled = 0;
+    if (allUnpriced() || S.route.name === 'prices') {
+      const d = priceDraft();
+      for (const o of S.orders) if (o.status === 'active' && d[o.id]) (o.items || []).forEach((it, k) => {
+        if (String(d[o.id][k] ?? '').trim() === '' && map[it.n] != null) { d[o.id][k] = map[it.n]; filled++; }
+      });
+    }
+    let extras = 0; const b = billDraft();
+    if (!num(b.tax) && num(j.tax_percent)) { b.tax = num(j.tax_percent); extras++; }
+    if (!num(b.service) && num(j.service_percent)) { b.service = num(j.service_percent); extras++; }
+    if (!num(b.delivery) && num(j.delivery)) { b.delivery = num(j.delivery); extras++; }
+    const parts = [];
+    if (filled) parts.push('اتملا ' + toAr(filled) + ' سعر');
+    if (extras) parts.push('والضريبة/الخدمة/الديليفري');
+    toast(parts.length ? parts.join(' ') + ' ✓ راجعهم' : 'ملقيناش أسعار تتوصّل بالطلبات، اكتبهم بإيدك');
+  } catch (e) { toast(e.message || 'معرفناش نقرا الفاتورة، اكتب الأسعار بإيدك'); }
+  finally { S.scanning = false; render(); }
+}
+root.addEventListener('change', e => {
+  if (!e.target.dataset || !e.target.dataset.scan) return;
+  const f = e.target.files && e.target.files[0]; e.target.value = ''; scanReceipt(f);
+});
 V.prices = () => {
   const s = S.session; if (!s) return loading();
   const d = priceDraft(); const list = orderedOrders().filter(o => o.status === 'active');
   const left = draftLeft();
   return `<div class="topbar"><span class="pill ${left ? 'orange' : 'mint'}" id="pr-left">${left ? 'فاضل ' + toAr(left) + ' صنف' : 'كله اتسعّر ✓'}</span>${back('summary')}</div>
   <div class="stack" style="gap:6px"><h1>اكتب الأسعار</h1><p class="muted">من الفاتورة، اكتب سعر الحاجات اللي محدش كان عارف سعرها. الأسعار اللي اتكتبت قبل كده تقدر تعدّلها برضه.</p></div>
+  ${scanCard()}
   ${list.map(o => { const i = orderIndex(o); const pr = d[o.id] || []; const tot = (o.items || []).reduce((a, it, k) => a + num(pr[k]) * it.q, 0);
     return `<div class="card stack" style="gap:10px">
       <div class="row"><b class="num" id="pr-tot-${o.id}">${egp(tot)}</b><span class="row" style="gap:10px;justify-content:flex-end"><b>${esc(o.name)}</b>${avatar(o.name, i)}</span></div>
@@ -812,6 +882,7 @@ V.bill = () => {
   const fieldRow = (label, sub, key, unit) => `<label class="card row" style="padding:10px 12px 10px 16px"><span class="price" style="background:#fff;border:1px solid var(--line)"><input id="b-${key}" data-bind="bill.${key}" data-live="1" inputmode="decimal" value="${esc(b[key] ? toAr(b[key]) : '')}" placeholder="٠"><span>${unit}</span></span><span class="stack" style="gap:0;text-align:right"><b>${label}</b><span class="muted small">${sub}</span></span></label>`;
   return `<div class="topbar"><span></span>${back('summary')}</div>
   <div class="stack" style="gap:6px"><h1>اللحظة المهمة</h1><p class="muted">اكتب أي زيادة في الفاتورة، واللي مش موجود سيبه فاضي.</p></div>
+  ${scanCard()}
   <div class="card row" style="background:var(--sand);border-color:var(--sand)"><b class="num">${egp(calc.food)}</b><span class="stack" style="gap:0;text-align:right"><b>الأكل</b><span class="muted small">محسوب من الطلبات</span></span></div>
   ${fieldRow('الضريبة', 'نسبة من الأكل', 'tax', '٪')}
   ${fieldRow('الخدمة', 'نسبة من الأكل', 'service', '٪')}
@@ -1000,6 +1071,7 @@ function loading() { return `<div class="stack" style="align-items:center;paddin
    ===================================================================== */
 function sheetHtml() {
   const sh = S.sheet; if (!sh) return '';
+  if (sh.type === 'install') return installSheet();
   let body = '';
   if (sh.type === 'order') {
     const key = 'sheet-items'; const items = draftItems(key); const nm = S.draft.sheetName || '';
@@ -1598,7 +1670,7 @@ function gNewRound(players, scores, n) {
 }
 async function gSaveRow(g, patch) {
   const st = await storeP; const cur = gRow(g) || {};
-  await st.saveOrder(S.code, { ...cur, id: 'g_' + g.id + '_' + me.device, kind: 'game', game: g.id, device: me.device, name: gPlayerName(), av: gProfile() ? gProfile().av : null, photo: gProfile() && gProfile().av === 'photo' ? gProfile().photo : null, at: Date.now(), ...patch });
+  await st.saveOrder(S.code, { ...cur, id: 'g_' + g.id + '_' + me.device, kind: 'game', game: g.id, gtype: g.type || 'impostor', device: me.device, name: gPlayerName(), av: gProfile() ? gProfile().av : null, photo: gProfile() && gProfile().av === 'photo' ? gProfile().photo : null, at: Date.now(), ...patch });
 }
 
 /* jump into the round as soon as it starts on any phone that joined */
@@ -1766,8 +1838,138 @@ setInterval(() => {
   if (S.gPhase !== g.id + gCalc(g).phase && !isTyping()) render();
 }, 1000);
 
+/* ---------- install to the home screen ---------- */
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; if (S.route.name === 'home' && !isTyping()) render(); });
+window.addEventListener('appinstalled', () => { deferredInstall = null; S.sheet = null; toast('اتثبّت ✓ هتلاقيه على شاشتك الرئيسية'); });
+function isStandalone() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+function installPlatform() {
+  const ua = navigator.userAgent || '';
+  if (/FBAN|FBAV|FB_IAB|Instagram|Snapchat|TikTok|musical_ly|Line\//i.test(ua)) return 'inapp';
+  if (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/i.test(ua)) return 'android';
+  return 'desktop';
+}
+function installCard() {
+  if (isStandalone() || (lsGet('hk_install_hide', 0) || 0) > Date.now()) return '';
+  return `<div class="card inst-card">
+    <img src="apple-touch-icon.png" alt="" width="52" height="52" class="inst-icon" onerror="this.style.display='none'">
+    <div class="stack" style="gap:2px;flex:1;text-align:right"><b>حطه على شاشتك الرئيسية</b><span class="muted small">يفتح زي الأبلكيشن بالظبط، من غير تحميل من المتجر</span></div>
+    <div class="stack" style="gap:6px;flex:none"><button class="btn xs primary" data-inst="go">ثبّته</button><button class="btn xs" style="color:var(--muted)" data-inst="later">مش دلوقتي</button></div>
+  </div>`;
+}
+function installSheet() {
+  const p = S.sheet.p;
+  const step = (n, t) => `<div class="row" style="justify-content:flex-start;gap:12px;align-items:flex-start"><span class="inst-n">${toAr(n)}</span><span style="flex:1;text-align:right;line-height:1.6">${t}</span></div>`;
+  const share = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-4px"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v8h14v-8"/></svg>`;
+  const steps = p === 'ios' ? [
+      `دوس على زرار المشاركة ${share} اللي تحت في Safari (أو جنب اللينك فوق).`,
+      'انزل في القايمة واختار <b>«إضافة إلى الشاشة الرئيسية»</b> (Add to Home Screen).',
+      'دوس <b>«إضافة»</b>، وهتلاقي أيقونة «الحساب كام» على شاشتك.']
+    : p === 'android' ? [
+      'دوس على <b>⋮</b> اللي فوق على اليمين في Chrome.',
+      'اختار <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b>.',
+      'دوس <b>«تثبيت»</b>، وهتلاقي الأيقونة على شاشتك.']
+    : p === 'inapp' ? [
+      'انت فاتحه من جوه إنستجرام أو فيسبوك، ومن هنا مينفعش يتثبّت.',
+      'دوس على <b>⋯</b> فوق واختار <b>«افتح في المتصفح»</b> (Open in browser).',
+      'من المتصفح، دوس «ثبّته» تاني وهتظهرلك الخطوات.']
+    : [
+      'في Chrome أو Edge، دوس على أيقونة التثبيت اللي في آخر خانة اللينك فوق.',
+      'أو افتح القايمة <b>⋮</b> واختار <b>«تثبيت الحساب كام»</b>.',
+      'وعلى الموبايل أسهل: افتح نفس اللينك ودوس «ثبّته».'];
+  return `<div class="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-label="حطه على شاشتك الرئيسية"><div class="grab"></div>
+    <div class="row" style="justify-content:flex-start;gap:12px"><img src="apple-touch-icon.png" alt="" width="56" height="56" class="inst-icon" onerror="this.style.display='none'"><div class="stack" style="gap:0;text-align:right"><h3>حطه على شاشتك</h3><span class="muted small">${p === 'ios' ? 'على الآيفون' : p === 'android' ? 'على الأندرويد' : p === 'inapp' ? 'افتحه في المتصفح الأول' : 'على الكمبيوتر'}</span></div></div>
+    <div class="stack" style="gap:14px">${steps.map((t, i) => step(i + 1, t)).join('')}</div>
+    ${p === 'inapp' ? `<button class="btn white" data-copy="${esc(location.origin + location.pathname)}">انسخ اللينك</button>` : ''}
+    <button class="btn dark" data-act="sheet-close">تمام</button>
+  </div></div>`;
+}
+root.addEventListener('click', async e => {
+  const t = e.target.closest('[data-inst]'); if (!t) return;
+  e.stopPropagation();
+  if (t.dataset.inst === 'later') { lsSet('hk_install_hide', Date.now() + 14 * 864e5); return render(); }
+  if (deferredInstall) {
+    const ev = deferredInstall; deferredInstall = null;
+    try { ev.prompt(); const r = await ev.userChoice; if (r && r.outcome === 'dismissed') toast('تمام، تقدر تثبّته بعدين'); } catch (_) {}
+    return render();
+  }
+  S.sheet = { type: 'install', p: installPlatform() }; render();
+}, true);
+
+/* ---------- stats (owner only, hidden link) ---------- */
+async function statsLoad() {
+  const st = S.stats; st.loading = true; st.err = null; render();
+  try {
+    let sessions = [], rows = [];
+    if (CFG.supabaseUrl && window.supabase) {
+      const sb = st.sb || (st.sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey));
+      const all = async table => { const out = []; for (let from = 0; ; from += 1000) { const { data, error } = await sb.from(table).select('code,data').range(from, from + 999); if (error) throw error; out.push(...(data || [])); if (!data || data.length < 1000) break; } return out; };
+      sessions = (await all('sessions')).map(r => r.data || {});
+      rows = (await all('orders')).map(r => ({ ...(r.data || {}), code: r.code }));
+    } else { // this-device mode (testing)
+      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (!k.startsWith('hk_s_')) continue; try { const v = JSON.parse(localStorage.getItem(k)); if (v && v.session) { sessions.push(v.session); for (const o of Object.values(v.orders || {})) rows.push({ ...o, code: v.session.code }); } } catch (_) {} }
+    }
+    st.sessions = sessions; st.rows = rows; st.at = Date.now();
+  } catch (err) { console.error(err); st.err = 'مقدرناش نجيب الأرقام. اتأكد إن Supabase شغال وجرّب تاني.'; }
+  st.loading = false; render();
+}
+function statsCalc() {
+  const st = S.stats; const day = 864e5; const now = Date.now();
+  const since = st.range ? now - st.range * day : 0;
+  const ses = (st.sessions || []).filter(s => (s.createdAt || 0) >= since);
+  const codes = new Set(ses.map(s => s.code));
+  const orders = (st.rows || []).filter(r => !r.kind && codes.has(r.code) && r.status === 'active');
+  const games = (st.rows || []).filter(r => r.kind === 'game' && codes.has(r.code));
+  const gameIds = {}; for (const g of games) { if (!gameIds[g.game]) gameIds[g.game] = { type: g.gtype || null, players: new Set() }; if (g.join || g.vote || g.e) gameIds[g.game].players.add(g.device); }
+  const gList = Object.values(gameIds).filter(g => g.players.size > 0);
+  const food = orders.reduce((a, o) => a + itemsTotal(o.items), 0);
+  const dishes = aggregate(orders).slice(0, 8);
+  const hours = Array(24).fill(0); ses.forEach(s => { if (s.createdAt) hours[new Date(s.createdAt).getHours()]++; });
+  const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(now - (13 - i) * day); d.setHours(0, 0, 0, 0); return { t: d.getTime(), n: 0 }; });
+  (st.sessions || []).forEach(s => { const t = s.createdAt || 0; const k = days.findIndex((d, i) => t >= d.t && (i === 13 || t < days[i + 1].t)); if (k >= 0) days[k].n++; });
+  return {
+    sessions: ses.length, people: orders.length, avg: ses.length ? orders.length / Math.max(1, ses.filter(s => orders.some(o => o.code === s.code)).length) : 0,
+    billed: ses.filter(s => s.status === 'billed').length, food,
+    games: gList.length, impostor: gList.filter(g => g.type === 'impostor').length, emoji: gList.filter(g => g.type === 'emoji').length,
+    players: gList.reduce((a, g) => a + g.players.size, 0), dishes, hours, days
+  };
+}
+V.stats = () => {
+  const st = S.stats || (S.stats = { range: 7 });
+  if (!st.at && !st.loading && !st.err) setTimeout(statsLoad, 0);
+  const c = st.at ? statsCalc() : null;
+  const tile = (n, label, sub, color) => `<div class="card st-tile"><span class="big num" style="font-size:34px;${color ? 'color:' + color : ''}">${n}</span><b class="small">${label}</b>${sub ? `<span class="muted small">${sub}</span>` : ''}</div>`;
+  const bars = (vals, labels, color) => { const max = Math.max(1, ...vals); return `<div class="st-bars">${vals.map((v, i) => `<div class="st-bar"><span class="st-v">${v ? toAr(v) : ''}</span><i style="height:${Math.round(v / max * 100)}%;background:${color}"></i><span class="st-l">${labels[i]}</span></div>`).join('')}</div>`; };
+  const rangeChip = (v, l) => `<button class="chip" data-strange="${v}" aria-pressed="${st.range === v}">${l}</button>`;
+  return `<div class="topbar"><button class="btn sm white" data-st="refresh">${st.loading ? 'لحظة…' : '↻ حدّث'}</button><span class="brand" style="font-size:22px">الإحصائيات ${mark(30)}</span></div>
+  <div class="stack" style="gap:4px"><h1>الحساب كام بالأرقام</h1><p class="muted small">${st.at ? 'آخر تحديث ' + new Date(st.at).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' }) : 'بنجيب الأرقام…'} · الصفحة دي ليك انت بس، ومفيهاش أسامي حد</p></div>
+  <div class="chips">${rangeChip(1, 'النهارده')}${rangeChip(7, '٧ أيام')}${rangeChip(30, '٣٠ يوم')}${rangeChip(0, 'من الأول')}</div>
+  ${st.err ? `<div class="card" style="background:var(--red-soft);border-color:var(--red-soft);color:var(--red)">${st.err}</div>` : ''}
+  ${!c ? (st.err ? '' : `<div class="stack" style="align-items:center;padding:40px 0">${mark(40)}<p class="muted">لحظة…</p></div>`) : `
+  <div class="st-grid">
+    ${tile(toAr(c.sessions), 'قعدة اتفتحت', '', 'var(--orange)')}
+    ${tile(toAr(c.people), 'واحد طلب', c.avg ? 'متوسط ' + toAr(Math.round(c.avg * 10) / 10) + ' في القعدة' : '')}
+    ${tile(toAr(c.billed), 'فاتورة اتحسبت', c.sessions ? toAr(Math.round(c.billed / c.sessions * 100)) + '٪ من القعدات' : '')}
+    ${tile(egp(Math.round(c.food)), 'قيمة الأكل', 'من غير الخدمة والديليفري')}
+    ${tile(toAr(c.games), 'لعبة اتلعبت', `إمبوستر ${toAr(c.impostor)} · إيموجي ${toAr(c.emoji)}`, 'var(--mint)')}
+    ${tile(toAr(c.players), 'مرة حد لعب', '')}
+  </div>
+  <div class="card stack" style="gap:10px"><b>القعدات آخر ١٤ يوم</b>${bars(c.days.map(d => d.n), c.days.map(d => toAr(new Date(d.t).getDate())), 'var(--orange)')}</div>
+  <div class="card stack" style="gap:10px"><b>الناس بتطلب إمتى؟</b><span class="muted small">عدد القعدات حسب الساعة${st.range ? '' : ''}</span>${bars(c.hours, c.hours.map((_, h) => h % 3 === 0 ? toAr(h % 12 || 12) + (h < 12 ? 'ص' : 'م') : ''), 'var(--mint)')}</div>
+  <div class="card stack" style="gap:8px"><b>أكتر الأكلات طلباً</b>${c.dishes.length ? c.dishes.map((d, i) => `<div class="line"><span class="muted v num">${toAr(d.q)} مرة</span><span class="row" style="gap:8px;justify-content:flex-end"><span>${esc(d.n)}</span><span class="pill" style="min-width:28px;justify-content:center">${toAr(i + 1)}</span></span></div>`).join('') : '<span class="muted small">لسه مفيش طلبات في الفترة دي</span>'}</div>
+  <p class="mode-note">الأرقام دي من الداتابيز مباشرة. اللعبة بتتحسب لما لاعب واحد على الأقل يدخلها.</p>`}`;
+};
+root.addEventListener('click', e => {
+  const t = e.target.closest('[data-st],[data-strange]'); if (!t) return;
+  e.stopPropagation();
+  if (t.dataset.strange != null) { S.stats.range = +t.dataset.strange; return render(); }
+  if (t.dataset.st === 'refresh' && !S.stats.loading) statsLoad();
+}, true);
+
 /* ---------- boot ---------- */
 function boot() {
+  if ((location.hash || '').replace('#', '') === 'stats-yv7gs6xe') { S.stats = S.stats || { range: 7 }; return go('stats'); }
   const m = (location.hash || '').match(/^#?m?(\d{4})$/);
   if (m) { const c = m[1]; if (!me.sessions[c]) remember(c, { role: 'member' }); resume(c); }
   else render();
