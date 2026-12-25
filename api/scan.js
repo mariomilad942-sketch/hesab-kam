@@ -46,8 +46,27 @@ async function post(key, model, payload) {
   } finally { clearTimeout(timer); }
 }
 
+/* Which Gemini models can this key use? Model names change over time, so ask Google instead of guessing.
+   Prefers fast "flash" models; remembers the one that worked. */
+let MODELS = null, GOOD = null;
+async function availableModels(key) {
+  if (MODELS) return MODELS;
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key } });
+    const j = await r.json();
+    const names = (j.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => String(m.name || '').replace(/^models\//, ''))
+      .filter(n => n && /gemini/i.test(n) && !/(tts|image|embed|audio|live|veo|imagen|aqa|learnlm|robotics|computer)/i.test(n));
+    const score = n => (/flash/i.test(n) ? 0 : 2) + (/lite/i.test(n) ? 0.5 : 0) + (/(preview|exp)/i.test(n) ? 0.3 : 0);
+    MODELS = names.sort((a, b) => score(a) - score(b));
+  } catch (e) { console.error('list models failed', e && e.message); MODELS = []; }
+  return MODELS;
+}
+
 async function callGemini(key, parts) {
-  const models = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
+  const first = [GOOD, process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-4-hydrogen', 'gemini-2.5-flash'].filter(Boolean);
+  const models = [...new Set([...first, ...(await availableModels(key)).slice(0, 6)])];
   const base = { contents: [{ parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
   const fast = { ...base, generationConfig: { ...base.generationConfig, thinkingConfig: { thinkingBudget: 0 } } };
   let r = null, status = 0;
@@ -57,7 +76,8 @@ async function callGemini(key, parts) {
       if (r.status === 400) r = await post(key, model, base); // model doesn't accept "thinking off": ask normally
     } catch (e) { status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status); continue; }
     status = r.status;
-    if (r.status === 404) continue; // model name not available, try the next one
+    if (r.status === 404) { console.error('model not found', model); continue; } // model name not available, try the next one
+    if (r.ok) GOOD = model;
     break;
   }
   if (!r || !r.ok) {
