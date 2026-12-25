@@ -49,7 +49,7 @@ async function post(key, model, payload, ms = CALL_LIMIT_MS) {
 
 /* Which Gemini models can this key use? Model names change over time, so ask Google instead of guessing.
    Prefers fast "flash" models; remembers the one that worked. */
-let MODELS = null, GOOD = null;
+let MODELS = null, GOOD = null; const BUSY = new Map();
 async function availableModels(key) {
   if (MODELS) return MODELS;
   try {
@@ -68,7 +68,11 @@ async function availableModels(key) {
 async function callGemini(key, parts, deadline = Date.now() + TOTAL_LIMIT_MS) {
   const listed = await availableModels(key);
   const flash = listed.filter(n => /flash/i.test(n));
-  const models = [...new Set([GOOD, process.env.GEMINI_MODEL, 'gemini-flash-latest', ...flash.slice(0, 4), 'gemini-2.5-flash', 'gemini-4-hydrogen', ...listed.slice(0, 4)].filter(Boolean))];
+  // fast models first; "lite" ones answer in about a second and are rarely overloaded. Skip models that just said "busy".
+  const busy = m => BUSY.has(m) && Date.now() - BUSY.get(m) < 120000;
+  const lite = listed.filter(n => /flash-lite/i.test(n) && !/preview/i.test(n));
+  const models = [...new Set([GOOD, process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite', ...lite, ...flash].filter(Boolean))]
+    .filter(m => m !== 'gemini-2.5-flash' && !busy(m)).slice(0, 8);
   const gen = { responseMimeType: 'application/json', temperature: 0 };
   const variants = [{ ...gen, thinkingConfig: { thinkingBudget: 0 } }, { ...gen, thinkingConfig: { thinkingLevel: 'low' } }, gen]; // fastest first
   let r = null, status = 0;
@@ -79,7 +83,7 @@ async function callGemini(key, parts, deadline = Date.now() + TOTAL_LIMIT_MS) {
       for (const g of variants) { r = await post(key, model, { contents: [{ parts }], generationConfig: g }, Math.min(CALL_LIMIT_MS, left())); if (r.status !== 400) break; }
     } catch (e) { status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status); break; } // too slow: stop, don't try another model
     status = r.status;
-    if (r.status === 404) { console.error('model not found', model); continue; } // model name not available, try the next one
+    if ([404, 429, 500, 503].includes(r.status)) { console.error('model unavailable', model, r.status); if (r.status !== 404) BUSY.set(model, Date.now()); if (GOOD === model) GOOD = null; continue; } // not available or overloaded: try the next one
     if (r.ok) GOOD = model;
     break;
   }
@@ -168,6 +172,7 @@ module.exports = async (req, res) => {
   const t0 = Date.now(); const deadline = t0 + TOTAL_LIMIT_MS;
   const first = await callGemini(key, [{ text: prompt(names) }, img], deadline);
   if (first.status !== 200) {
+    if (first.status === 503) return res.status(503).json({ error: 'Gemini عليه ضغط دلوقتي، جرّب كمان دقيقة أو ضيف الأصناف بإيدك', code: 'busy' });
     if (first.status === 429) return res.status(429).json({ error: 'الخدمة مشغولة دلوقتي، جرّب كمان دقيقة أو ضيف الأصناف بإيدك', code: 'busy' });
     if (first.status === 504) return res.status(504).json({ error: 'القراية أخدت وقت طويل. جرّب تاني، أو صوّر الفاتورة أقرب', code: 'slow-' + (GOOD || 'none') });
     if (first.status === 400 || first.status === 403) return res.status(502).json({ error: 'فيه مشكلة في مفتاح Gemini. اتأكد منه في إعدادات Vercel', code: 'key' + first.status });
