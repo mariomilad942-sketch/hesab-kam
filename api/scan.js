@@ -6,7 +6,8 @@
 // Self-check: if the lines don't add up to the printed subtotal, Gemini is asked once more to re-read.
 
 const MAX_IMAGE_CHARS = 4_000_000;   // ~3 MB of base64, under Vercel's 4.5 MB body limit
-const CALL_LIMIT_MS = 40_000;        // one Gemini call
+const CALL_LIMIT_MS = 25_000;        // one Gemini call
+const TOTAL_LIMIT_MS = 50_000;       // everything, under Vercel's 60 s
 const RECHECK_IF_UNDER_MS = 15_000;  // only re-read if the first read was quick
 const SHAPE = `{"items":[{"receipt_name":string,"name":string|null,"qty":number,"unit_price":number,"line_total":number}],
  "subtotal":number|null,"tax_percent":number|null,"tax_amount":number|null,"service_percent":number|null,"service_amount":number|null,"delivery":number|null,"total":number|null}`;
@@ -37,8 +38,8 @@ function n(v) {
   return isFinite(x) && x >= 0 ? Math.round(x * 100) / 100 : null;
 }
 
-async function post(key, model, payload) {
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), CALL_LIMIT_MS);
+async function post(key, model, payload, ms = CALL_LIMIT_MS) {
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), Math.max(1000, ms));
   try {
     return await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(payload), signal: ctl.signal
@@ -64,17 +65,19 @@ async function availableModels(key) {
   return MODELS;
 }
 
-async function callGemini(key, parts) {
-  const first = [GOOD, process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-4-hydrogen', 'gemini-2.5-flash'].filter(Boolean);
-  const models = [...new Set([...first, ...(await availableModels(key)).slice(0, 6)])];
-  const base = { contents: [{ parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
-  const fast = { ...base, generationConfig: { ...base.generationConfig, thinkingConfig: { thinkingBudget: 0 } } };
+async function callGemini(key, parts, deadline = Date.now() + TOTAL_LIMIT_MS) {
+  const listed = await availableModels(key);
+  const flash = listed.filter(n => /flash/i.test(n));
+  const models = [...new Set([GOOD, process.env.GEMINI_MODEL, 'gemini-flash-latest', ...flash.slice(0, 4), 'gemini-2.5-flash', 'gemini-4-hydrogen', ...listed.slice(0, 4)].filter(Boolean))];
+  const gen = { responseMimeType: 'application/json', temperature: 0 };
+  const variants = [{ ...gen, thinkingConfig: { thinkingBudget: 0 } }, { ...gen, thinkingConfig: { thinkingLevel: 'low' } }, gen]; // fastest first
   let r = null, status = 0;
   for (const model of models) {
+    const left = () => deadline - Date.now();
+    if (left() < 3000) { status = 504; r = null; break; }
     try {
-      r = await post(key, model, fast);
-      if (r.status === 400) r = await post(key, model, base); // model doesn't accept "thinking off": ask normally
-    } catch (e) { status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status); continue; }
+      for (const g of variants) { r = await post(key, model, { contents: [{ parts }], generationConfig: g }, Math.min(CALL_LIMIT_MS, left())); if (r.status !== 400) break; }
+    } catch (e) { status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status); break; } // too slow: stop, don't try another model
     status = r.status;
     if (r.status === 404) { console.error('model not found', model); continue; } // model name not available, try the next one
     if (r.ok) GOOD = model;
@@ -121,9 +124,14 @@ const gap = r => { const e = expectedFood(r); return e == null ? 0 : Math.abs(su
 
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const key = process.env.GEMINI_API_KEY;
+  if (req.method === 'GET' && /[?&]models=1/.test(req.url || '')) {
+    // shows which Gemini model names this key can use (names only, nothing secret)
+    if (!key) return res.status(200).json({ key: false });
+    return res.status(200).json({ key: true, models: await availableModels(key), using: GOOD });
+  }
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
-  const key = process.env.GEMINI_API_KEY;
   if (!key) return res.status(500).json({ error: 'قراءة الفاتورة مش متفعّلة دلوقتي، ضيف الأصناف بإيدك', code: 'nokey' });
 
   let body = req.body;
@@ -141,11 +149,11 @@ module.exports = async (req, res) => {
   const known = new Set(names);
   const img = { inline_data: { mime_type: mime, data: image } };
 
-  const t0 = Date.now();
-  const first = await callGemini(key, [{ text: prompt(names) }, img]);
+  const t0 = Date.now(); const deadline = t0 + TOTAL_LIMIT_MS;
+  const first = await callGemini(key, [{ text: prompt(names) }, img], deadline);
   if (first.status !== 200) {
     if (first.status === 429) return res.status(429).json({ error: 'الخدمة مشغولة دلوقتي، جرّب كمان دقيقة أو ضيف الأصناف بإيدك', code: 'busy' });
-    if (first.status === 504) return res.status(504).json({ error: 'القراية أخدت وقت طويل. جرّب تاني، أو صوّر الفاتورة أقرب', code: 'slow' });
+    if (first.status === 504) return res.status(504).json({ error: 'القراية أخدت وقت طويل. جرّب تاني، أو صوّر الفاتورة أقرب', code: 'slow-' + (GOOD || 'none') });
     if (first.status === 400 || first.status === 403) return res.status(502).json({ error: 'فيه مشكلة في مفتاح Gemini. اتأكد منه في إعدادات Vercel', code: 'key' + first.status });
     return res.status(502).json({ error: 'معرفناش نقرا الفاتورة دلوقتي، جرّب تاني أو ضيف الأصناف بإيدك', code: 'g' + first.status });
   }
@@ -159,7 +167,7 @@ They add up to ${sumOf(best)}, but the food subtotal on the receipt is ${expecte
 So a line is missing, duplicated, or has a wrong number. Re-read the WHOLE receipt line by line and return the corrected full JSON.
 
 ${prompt(names)}`;
-    const second = await callGemini(key, [{ text: note }, img]);
+    const second = await callGemini(key, [{ text: note }, img], deadline);
     if (second.status === 200) { const c = clean(second.out, known); if (c.items.length && gap(c) < gap(best)) best = c; }
   }
 
