@@ -632,6 +632,7 @@ V.method = () => {
   <div class="stack" style="gap:6px"><h1>هتجمع الطلبات إزاي؟</h1><p class="muted">تقدر برضه تضيف طلبات ناس بنفسك في أي وقت.</p></div>
   <button class="choice" data-pick-method="link" aria-pressed="${m === 'link'}"><span class="row"><span class="pill yellow">موصى بيه</span><span style="font-size:30px">🔗</span></span><h2>ابعت لينك للشلة</h2><span class="muted">كل واحد يفتح اللينك من موبايله ويكتب طلبه وسعره بنفسه، وانت تتابع.</span></button>
   <button class="choice" data-pick-method="self" aria-pressed="${m === 'self'}"><span class="row"><span></span><span style="font-size:30px">✍️</span></span><h2>هكتب طلبات الكل بنفسي</h2><span class="muted">قاعدين سوا؟ اسأل كل واحد عايز ايه واكتبه انت في ثواني.</span></button>
+  <button class="choice" data-pick-method="receipt" aria-pressed="${m === 'receipt'}"><span class="row"><span class="pill orange">جديد</span><span style="font-size:30px">📷</span></span><h2>هصوّر الفاتورة وأوزّعها</h2><span class="muted">محدش يكتب حاجة. لما الأكل ييجي صوّر الفاتورة، واختار كل صنف بتاع مين.</span></button>
   ${bottom(`<button class="btn dark" data-act="method-next">كمّل ←</button>`)}`;
 };
 
@@ -772,10 +773,12 @@ V.selfEntry = () => {
 /* ---------- Summary (grouped order for the restaurant) ---------- */
 V.summary = () => {
   const s = S.session; if (!s) return loading();
+  if (s.receipt && !S.orders.some(o => o.status === 'active')) return (setTimeout(() => go('assign'), 0), loading());
   const agg = aggregate(S.orders); const food = agg.reduce((a, x) => a + x.total, 0);
   const text = `طلب ${s.place || 'القعدة'}:\n` + agg.map(a => `${toAr(a.q)} × ${a.n}`).join('\n');
   return `<div class="topbar"><span class="pill mint">الطلبات اتقفلت ✓</span>${back('reopen')}</div>
   <div class="stack" style="gap:6px"><h1>الطلب المجمّع</h1><p class="muted">جمّعنا اللي اتكتب، اقرا منه وانت بتطلب.</p></div>
+  ${s.receipt ? `<button class="btn white" data-go="assign">📷 ارجع لتوزيع الفاتورة</button>` : ''}
   <div class="receipt stack" style="gap:12px">
     <div class="line"><span class="muted small">${codeLabel(s.code)}</span><b>${esc(s.place || 'القعدة')} · ${persons(S.orders.filter(o => o.status === 'active').length)}</b></div><hr class="rule">
     ${agg.map(a => `<div class="line"><span class="muted v">${a.unp ? (a.unp < a.q ? money(a.total) + ' + لسه' : 'لسه') : money(a.total)}</span><span class="row" style="gap:10px;justify-content:flex-end"><span>${esc(a.n)}</span><span class="pill" style="background:var(--ink);color:#fff;border-radius:8px">×${toAr(a.q)}</span></span></div>`).join('')}
@@ -792,15 +795,22 @@ function priceDraft() {
   return d;
 }
 function draftLeft() { const d = priceDraft(); let n = 0; for (const o of S.orders) if (o.status === 'active') (d[o.id] || []).forEach(p => { if (String(p ?? '').trim() === '') n++; }); return n; }
-/* ---------- Receipt scan: photo -> /api/scan (Gemini) -> fills prices + bill extras ---------- */
-function scanCard() {
+/* ---------- Receipt mode: photo -> /api/scan (Gemini) -> every line with its price -> host taps who had it ---------- */
+const r2c = x => Math.round((Number(x) || 0) * 100) / 100;
+function rcDraft() { return S.draft.rc || (S.draft.rc = { lines: [], people: [], tax: 0, service: 0, delivery: 0, total: null }); }
+function rcPeople() {
+  const d = rcDraft(); const s = S.session || {};
+  const names = [...(s.people || []), ...S.orders.filter(o => o.status === 'active').map(o => o.name), ...d.people];
+  const seen = new Set(); return names.map(x => String(x || '').trim()).filter(x => x && !seen.has(x) && seen.add(x));
+}
+function scanCard(big) {
   const busy = S.scanning;
-  return `<label class="card row" style="cursor:${busy ? 'wait' : 'pointer'};background:var(--orange-soft);border-color:var(--orange-soft)">
-    <input type="file" accept="image/*" capture="environment" data-scan="1" hidden ${busy ? 'disabled' : ''}>
-    <span class="pill ${busy ? 'mint' : 'orange'}" style="background:${busy ? '' : '#fff'}">${busy ? 'بنقرا الفاتورة…' : 'صوّر'}</span>
-    <span class="stack" style="gap:2px;text-align:right"><b>📷 صوّر الفاتورة</b><span class="muted small">وإحنا نملا الأسعار والضريبة والخدمة لوحدنا</span></span>
+  return `<label class="card row" style="cursor:${busy ? 'wait' : 'pointer'};background:var(--orange-soft);border-color:var(--orange-soft);${big ? 'padding:22px 18px' : ''}">
+    <input type="file" accept="image/*" data-scan="1" hidden ${busy ? 'disabled' : ''}>
+    <span class="pill ${busy ? 'mint' : 'orange'}" style="${busy ? '' : 'background:#fff'}">${busy ? 'بنقرا الفاتورة…' : 'صوّر'}</span>
+    <span class="stack" style="gap:2px;text-align:right"><b>📷 صوّر الفاتورة ووزّعها</b><span class="muted small">نطلعلك كل صنف بسعره، وانت تختار ده بتاع مين</span></span>
   </label>
-  <p class="muted small" style="text-align:center;margin:-4px 0 0">الصورة بتتبعت لـ Google Gemini عشان تتقري، ومبنحفظهاش. راجع الأرقام قبل ما تكمّل.</p>`;
+  <p class="muted small" style="text-align:center;margin:-4px 0 0">الصورة بتتبعت لـ Google Gemini عشان تتقري، ومبنحفظهاش.</p>`;
 }
 function shrinkImage(file, max = 1600) {
   return new Promise((ok, bad) => {
@@ -818,37 +828,129 @@ function shrinkImage(file, max = 1600) {
 async function scanReceipt(file) {
   if (!file || S.scanning) return;
   S.scanCount = (S.scanCount || 0) + 1;
-  if (S.scanCount > 6) { toast('كفاية صور للقعدة دي، كمّل بإيدك'); return; }
-  S.scanning = true; render();
+  if (S.scanCount > 8) { toast('كفاية صور للقعدة دي، ضيف الأصناف بإيدك'); return; }
+  S.scanning = true; if (S.route.name !== 'assign') S.route = { name: 'assign', p: {} }; render();
   try {
     const image = await shrinkImage(file);
-    const names = [...new Set(S.orders.filter(o => o.status === 'active').flatMap(o => (o.items || []).map(it => it.n)))];
+    const active = S.orders.filter(o => o.status === 'active');
+    const names = [...new Set(active.flatMap(o => (o.items || []).map(it => it.n)))];
     const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image, mime: 'image/jpeg', names }) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || 'معرفناش نقرا الفاتورة، اكتب الأسعار بإيدك');
-    const map = {}; for (const x of j.items || []) if (x.name && num(x.unit_price) > 0 && map[x.name] == null) map[x.name] = num(x.unit_price);
-    let filled = 0;
-    if (allUnpriced() || S.route.name === 'prices') {
-      const d = priceDraft();
-      for (const o of S.orders) if (o.status === 'active' && d[o.id]) (o.items || []).forEach((it, k) => {
-        if (String(d[o.id][k] ?? '').trim() === '' && map[it.n] != null) { d[o.id][k] = map[it.n]; filled++; }
-      });
-    }
-    let extras = 0; const b = billDraft();
-    if (!num(b.tax) && num(j.tax_percent)) { b.tax = num(j.tax_percent); extras++; }
-    if (!num(b.service) && num(j.service_percent)) { b.service = num(j.service_percent); extras++; }
-    if (!num(b.delivery) && num(j.delivery)) { b.delivery = num(j.delivery); extras++; }
-    const parts = [];
-    if (filled) parts.push('اتملا ' + toAr(filled) + ' سعر');
-    if (extras) parts.push('والضريبة/الخدمة/الديليفري');
-    toast(parts.length ? parts.join(' ') + ' ✓ راجعهم' : 'ملقيناش أسعار تتوصّل بالطلبات، اكتبهم بإيدك');
-  } catch (e) { toast(e.message || 'معرفناش نقرا الفاتورة، اكتب الأسعار بإيدك'); }
+    if (!r.ok) throw new Error(j.error || 'معرفناش نقرا الفاتورة، ضيف الأصناف بإيدك');
+    if (!(j.items || []).length) throw new Error('ملقيناش أصناف في الصورة، جرّب صورة أوضح');
+    const d = rcDraft();
+    d.lines = j.items.map(x => {
+      const owners = x.name ? [...new Set(active.filter(o => (o.items || []).some(it => it.n === x.name)).map(o => o.name))] : [];
+      return { id: uid(6), n: x.receipt_name || x.name || 'صنف', q: Math.max(1, Math.round(num(x.qty) || 1)), price: r2c(num(x.unit_price) * Math.max(1, Math.round(num(x.qty) || 1))), who: owners };
+    });
+    d.tax = num(j.tax_percent); d.service = num(j.service_percent); d.delivery = num(j.delivery); d.total = j.total != null ? num(j.total) : null;
+    toast('لقينا ' + toAr(d.lines.length) + ' صنف ✓ اختار كل صنف بتاع مين');
+  } catch (e) { toast(e.message || 'معرفناش نقرا الفاتورة، ضيف الأصناف بإيدك'); }
   finally { S.scanning = false; render(); }
 }
 root.addEventListener('change', e => {
-  if (!e.target.dataset || !e.target.dataset.scan) return;
-  const f = e.target.files && e.target.files[0]; e.target.value = ''; scanReceipt(f);
+  const t = e.target;
+  if (t.dataset && t.dataset.scan) { const f = t.files && t.files[0]; t.value = ''; return scanReceipt(f); }
+  if (t.dataset && (t.dataset.rcp != null || t.dataset.rcn != null || t.dataset.rcx)) render();
 });
+root.addEventListener('input', e => {
+  const t = e.target; const d = rcDraft();
+  if (t.dataset.rcp != null) { const l = d.lines.find(x => x.id === t.dataset.rcp); if (l) l.price = num(t.value); }
+  if (t.dataset.rcn != null) { const l = d.lines.find(x => x.id === t.dataset.rcn); if (l) l.n = t.value; }
+  if (t.dataset.rcx) d[t.dataset.rcx] = num(t.value);
+  if (t.id === 'rc-person') d.newPerson = t.value;
+});
+root.addEventListener('keydown', e => { if (e.target.id === 'rc-person' && e.key === 'Enter') { e.preventDefault(); rcAddPerson(); } });
+function rcAddPerson() {
+  const d = rcDraft(); const n = String(d.newPerson || '').trim(); if (!n) { toast('اكتب الاسم الأول'); return; }
+  if (!rcPeople().includes(n)) d.people.push(n); d.newPerson = ''; render();
+  const el = document.getElementById('rc-person'); el && el.focus();
+}
+function rcPersonTotals() {
+  const d = rcDraft(); const t = {};
+  for (const l of d.lines) if (l.who.length) for (const w of l.who) t[w] = (t[w] || 0) + num(l.price) / l.who.length;
+  return t;
+}
+V.assign = () => {
+  const s = S.session; if (!s) return loading();
+  const d = rcDraft(); const people = rcPeople(); const hasOrders = S.orders.some(o => o.status === 'active');
+  const left = d.lines.filter(l => !l.who.length).length;
+  const food = d.lines.reduce((a, l) => a + num(l.price), 0);
+  const calc = r2c(food * (1 + (num(d.service) + num(d.tax)) / 100) + num(d.delivery));
+  const per = rcPersonTotals();
+  const personChip = (n, i, l) => `<button type="button" class="chip" style="padding:7px 12px;display:inline-flex;gap:6px;align-items:center" data-rcwho="${l.id}" data-pi="${i}" aria-pressed="${l.who.includes(n)}">${esc(n)}</button>`;
+  const peopleBox = `<div class="card stack" style="gap:10px">
+    <b>مين قاعد؟</b>
+    ${people.length ? `<div class="chips">${people.map((n, i) => `<span class="chip" style="display:inline-flex;gap:8px;align-items:center;padding:6px 12px 6px 6px">${avatar(n, i)}${esc(n)}${per[n] ? `<span class="muted small num">${egp(per[n])}</span>` : ''}</span>`).join('')}</div>` : '<span class="muted small">ضيف أسامي اللي قاعدين معاك</span>'}
+    <div class="row" style="gap:8px"><button type="button" class="btn sm dark" data-rcadd="1" style="min-height:46px;border-radius:14px">ضيف</button><input class="input" id="rc-person" value="${esc(d.newPerson || '')}" placeholder="اسم حد قاعد معاك" style="flex:1"></div>
+  </div>`;
+  const lineCard = l => `<div class="card stack" style="gap:10px;${l.who.length ? '' : 'border:1.5px solid var(--orange)'}">
+    <div class="row" style="gap:10px">
+      <label class="price"><input data-rcp="${l.id}" inputmode="decimal" value="${esc(l.price ? toAr(l.price) : '')}" placeholder="السعر" aria-label="سعر ${esc(l.n)}"><span>ج</span></label>
+      <span class="row" style="gap:8px;justify-content:flex-end;flex:1;min-width:0"><input class="input" data-rcn="${l.id}" value="${esc(l.n)}" style="border:none;background:transparent;text-align:right;font-weight:600;padding:4px;min-width:0">${l.q > 1 ? `<span class="pill" style="background:var(--ink);color:#fff;border-radius:8px">×${toAr(l.q)}</span>` : ''}</span>
+    </div>
+    ${people.length ? `<div class="chips">${people.map((n, i) => personChip(n, i, l)).join('')}<button type="button" class="chip" style="padding:7px 12px" data-rcall="${l.id}" aria-pressed="${people.length > 1 && l.who.length === people.length}">الكل</button></div>` : ''}
+    <div class="row" style="gap:8px">
+      <span class="muted small">${l.who.length > 1 ? 'بيتقسم على ' + toAr(l.who.length) + ' · ' + egp(num(l.price) / l.who.length) + ' للواحد' : l.who.length ? '' : 'مالوش صاحب لسه'}</span>
+      <span class="row" style="gap:6px">${l.q > 1 ? `<button type="button" class="btn sm white" data-rcsplit="${l.id}" style="min-height:36px;border-radius:12px">افصلهم ${toAr(l.q)}</button>` : ''}<button type="button" class="btn sm white" data-rcdel="${l.id}" style="min-height:36px;border-radius:12px" aria-label="امسح">✕</button></span>
+    </div>
+  </div>`;
+  const extraField = (label, key, unit) => `<label class="row"><span class="price" style="background:#fff;border:1px solid var(--line)"><input data-rcx="${key}" inputmode="decimal" value="${esc(d[key] ? toAr(d[key]) : '')}" placeholder="٠"><span>${unit}</span></span><b>${label}</b></label>`;
+  return `<div class="topbar">${d.lines.length ? `<span class="pill ${left ? 'orange' : 'mint'}">${left ? 'فاضل ' + toAr(left) + ' صنف' : 'كله اتوزّع ✓'}</span>` : '<span></span>'}${back(hasOrders ? 'summary' : 'home')}</div>
+  <div class="stack" style="gap:6px"><h1>${d.lines.length ? 'ده بتاع مين؟' : 'صوّر الفاتورة'}</h1><p class="muted">${d.lines.length ? 'دوس على اسم صاحب كل صنف. لو اتنين اتشاركوا في حاجة، دوس على الاتنين والسعر يتقسم.' : 'ضيف أسامي اللي قاعدين، وبعدين صوّر الفاتورة.'}</p></div>
+  ${peopleBox}
+  ${d.lines.length ? d.lines.map(lineCard).join('') + `<button type="button" class="btn white" data-rcnew="1">+ صنف مش في الفاتورة</button>
+    <div class="card stack" style="gap:10px">
+      <div class="row"><b class="num">${egp(food)}</b><b>الأكل</b></div>
+      ${extraField('الخدمة', 'service', '٪')}${extraField('الضريبة', 'tax', '٪')}${extraField('الديليفري', 'delivery', 'ج')}
+      <hr class="rule"><div class="row"><b class="num">${egp(calc)}</b><b>الإجمالي بحسبتنا</b></div>
+      ${d.total ? `<div class="row small" style="color:${Math.abs(d.total - calc) <= 1 ? 'var(--mint-ink)' : 'var(--orange)'}"><span class="num">${egp(d.total)}</span><span>${Math.abs(d.total - calc) <= 1 ? 'زي الفاتورة بالظبط ✓' : 'المكتوب في الفاتورة. راجع الأسعار'}</span></div>` : ''}
+    </div>
+    ${scanCard()}` : `${scanCard(true)}<button type="button" class="btn white" data-rcnew="1">أو ضيف الأصناف بإيدك</button>`}
+  ${d.lines.length ? bottom(`<button class="btn primary" data-act="rc-apply">وزّع واحسب ←</button>`) : ''}`;
+};
+root.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return; const b = t.dataset; const d = rcDraft();
+  if (b.rcadd) return rcAddPerson();
+  const line = id => d.lines.find(x => x.id === id);
+  if (b.rcwho) { const l = line(b.rcwho); const n = rcPeople()[+b.pi]; if (!l || !n) return; l.who = l.who.includes(n) ? l.who.filter(x => x !== n) : [...l.who, n]; return render(); }
+  if (b.rcall) { const l = line(b.rcall); const p = rcPeople(); if (!l) return; l.who = l.who.length === p.length ? [] : [...p]; return render(); }
+  if (b.rcsplit) { const i = d.lines.findIndex(x => x.id === b.rcsplit); const l = d.lines[i]; if (!l) return; const unit = r2c(num(l.price) / l.q); const parts = Array.from({ length: l.q }, (_, k) => ({ id: uid(6), n: l.n, q: 1, price: k === l.q - 1 ? r2c(num(l.price) - unit * (l.q - 1)) : unit, who: l.who.length === l.q ? [l.who[k]] : [...l.who] })); d.lines.splice(i, 1, ...parts); return render(); }
+  if (b.rcdel) { d.lines = d.lines.filter(x => x.id !== b.rcdel); return render(); }
+  if (b.rcnew) { d.lines.push({ id: uid(6), n: '', q: 1, price: 0, who: [] }); render(); const ins = document.querySelectorAll('[data-rcn]'); const el = ins[ins.length - 1]; el && el.focus(); return; }
+});
+async function rcApply(st) {
+  const d = rcDraft(); const s = S.session;
+  if (!d.lines.length) { toast('صوّر الفاتورة أو ضيف صنف الأول'); return; }
+  const left = d.lines.filter(l => !l.who.length);
+  if (left.length) { toast('فاضل ' + toAr(left.length) + ' صنف مالوش صاحب'); return; }
+  if (d.lines.some(l => !(num(l.price) > 0))) { toast('فيه صنف من غير سعر'); return; }
+  const by = {};
+  for (const l of d.lines) {
+    const k = l.who.length; const shares = l.who.map((_, i) => i === k - 1 ? r2c(num(l.price) - r2c(num(l.price) / k) * (k - 1)) : r2c(num(l.price) / k));
+    l.who.forEach((w, i) => (by[w] = by[w] || []).push({ n: (String(l.n).trim() || 'صنف') + (l.q > 1 ? ' ×' + toAr(l.q) : '') + (k > 1 ? ' (÷' + toAr(k) + ')' : ''), q: 1, p: shares[i] }));
+  }
+  const active = S.orders.filter(o => o.status === 'active'); const now = Date.now(); let t0 = now;
+  for (const o of active) {
+    if (by[o.name]) { await st.saveOrder(S.code, { ...o, items: by[o.name], updatedAt: now }); delete by[o.name]; }
+    else await st.saveOrder(S.code, { ...o, status: 'deleted', updatedAt: now });
+  }
+  for (const [name, items] of Object.entries(by)) await st.saveOrder(S.code, { id: uid(), name, items, status: 'active', by: 'host', device: me.device, paid: false, method: null, claim: null, createdAt: t0++ });
+  const people = rcPeople();
+  await st.patchSession(S.code, { status: 'closed', people });
+  const base = (s && s.bill) || { tax: 0, service: 0, delivery: 0, discount: 0, extras: [], split: 'prop' };
+  S.draft.bill = { ...JSON.parse(JSON.stringify(base)), tax: num(d.tax), service: num(d.service), delivery: num(d.delivery), split: 'prop' };
+  S.draft.prices = null; go('bill');
+}
+/* receipt-first session: host name + who's sitting, then straight to the photo */
+V.receiptSetup = () => {
+  const d = S.draft.rcs || (S.draft.rcs = { hostName: me.name || '', place: '' });
+  return `<div class="topbar"><span class="muted small">٢ من ٢</span>${back('method')}</div>
+  <div class="stack" style="gap:6px"><h1>صوّر ووزّع</h1><p class="muted">من غير ما حد يكتب طلبه. لما الفاتورة تيجي، صوّرها واختار كل صنف بتاع مين.</p></div>
+  <label class="f"><span>اسمك</span><input class="input" id="rs-name" data-bind="rcs.hostName" value="${esc(d.hostName)}" placeholder="مثلاً: ماريو"></label>
+  <label class="f"><span>طالبين منين؟ (اختياري)</span><input class="input" id="rs-place" data-bind="rcs.place" value="${esc(d.place)}" placeholder="مثلاً: أبو يوسف السوري"></label>
+  ${bottom(`<button class="btn dark" data-act="create-receipt">يلا ←</button>`)}`;
+};
 V.prices = () => {
   const s = S.session; if (!s) return loading();
   const d = priceDraft(); const list = orderedOrders().filter(o => o.status === 'active');
@@ -1212,7 +1314,15 @@ async function act(a, t) {
     case 'back': return go('home');
     case 'overlay': case 'sheet-close': S.sheet = null; return render();
     case 'join': { const c = String(S.draft.join && S.draft.join.code || ''); if (c.length !== 4) return go('join', { err: 'الكود ٤ أرقام، زي ٤٧٢٩.' }); remember(c, { role: (me.sessions[c] || {}).role || 'member' }); return resume(c); }
-    case 'method-next': return go(S.draft.method === 'self' ? 'selfSetup' : 'hostForm');
+    case 'method-next': return go(S.draft.method === 'self' ? 'selfSetup' : S.draft.method === 'receipt' ? 'receiptSetup' : 'hostForm');
+    case 'create-receipt': return withStore(async st => {
+      const d = S.draft.rcs; if (!d.hostName.trim()) { toast('اكتب اسمك الأول'); return; }
+      const code = await uniqueCode(st);
+      const sess = { code, mode: 'self', receipt: true, hostName: d.hostName.trim(), place: d.place.trim(), note: '', menu: '', pay: { cash: true, instapay: '' }, deadline: null, hostDevice: me.device, status: 'closed', expected: 0, people: [d.hostName.trim()], bill: { tax: 0, service: 0, delivery: 0, discount: 0, extras: [], split: 'prop' }, createdAt: Date.now() };
+      me.name = sess.hostName; remember(code, { role: 'host', place: sess.place || 'قعدة', name: sess.hostName });
+      await st.saveSession(sess); await openSession(code); S.session = sess; S.draft.rcs = null; S.draft.rc = null; go('assign');
+    });
+    case 'rc-apply': return withStore(rcApply);
     case 'host-preview': { const d = hostDraft(); if (!d.hostName.trim()) { toast('اكتب اسمك الأول'); return; } if (d.pay !== 'cash' && !d.instapay.trim()) { toast('اكتب رقم إنستاباي أو اختار كاش'); return; } return go('preview'); }
     case 'create-link': return withStore(async st => {
       const code = await uniqueCode(st); const base = draftSession();
