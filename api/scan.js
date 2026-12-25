@@ -6,7 +6,7 @@
 // Self-check: if the lines don't add up to the printed subtotal, Gemini is asked once more to re-read.
 
 const MAX_IMAGE_CHARS = 4_000_000;   // ~3 MB of base64, under Vercel's 4.5 MB body limit
-const CALL_LIMIT_MS = 25_000;        // one Gemini call
+const CALL_LIMIT_MS = 18_000;        // one Gemini call; if a model hangs we move on to the next
 const TOTAL_LIMIT_MS = 50_000;       // everything, under Vercel's 60 s
 const RECHECK_IF_UNDER_MS = 15_000;  // only re-read if the first read was quick
 const SHAPE = `{"items":[{"receipt_name":string,"name":string|null,"qty":number,"unit_price":number,"line_total":number}],
@@ -71,7 +71,7 @@ async function callGemini(key, parts, deadline = Date.now() + TOTAL_LIMIT_MS) {
   // fast models first; "lite" ones answer in about a second and are rarely overloaded. Skip models that just said "busy".
   const busy = m => BUSY.has(m) && Date.now() - BUSY.get(m) < 120000;
   const lite = listed.filter(n => /flash-lite/i.test(n) && !/preview/i.test(n));
-  const models = [...new Set([GOOD, process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite', ...lite, ...flash].filter(Boolean))]
+  const models = [...new Set([GOOD, process.env.GEMINI_MODEL, 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite', ...lite, 'gemini-flash-latest', ...flash].filter(Boolean))]
     .filter(m => m !== 'gemini-2.5-flash' && !busy(m)).slice(0, 8);
   const gen = { responseMimeType: 'application/json', temperature: 0 };
   const variants = [{ ...gen, thinkingConfig: { thinkingBudget: 0 } }, { ...gen, thinkingConfig: { thinkingLevel: 'low' } }, gen]; // fastest first
@@ -81,7 +81,12 @@ async function callGemini(key, parts, deadline = Date.now() + TOTAL_LIMIT_MS) {
     if (left() < 3000) { status = 504; r = null; break; }
     try {
       for (const g of variants) { r = await post(key, model, { contents: [{ parts }], generationConfig: g }, Math.min(CALL_LIMIT_MS, left())); if (r.status !== 400) break; }
-    } catch (e) { status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status); break; } // too slow: stop, don't try another model
+    } catch (e) {
+      status = e && e.name === 'AbortError' ? 504 : 503; r = null; console.error('gemini fetch failed', model, status);
+      BUSY.set(model, Date.now()); if (GOOD === model) GOOD = null;
+      if (left() > 8000) continue; // hung or failed: try the next model with the time that's left
+      break;
+    }
     status = r.status;
     if ([404, 429, 500, 503].includes(r.status)) { console.error('model unavailable', model, r.status); if (r.status !== 404) BUSY.set(model, Date.now()); if (GOOD === model) GOOD = null; continue; } // not available or overloaded: try the next one
     if (r.ok) GOOD = model;
