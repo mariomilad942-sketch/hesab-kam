@@ -130,6 +130,22 @@ module.exports = async (req, res) => {
     if (!key) return res.status(200).json({ key: false });
     return res.status(200).json({ key: true, models: await availableModels(key), using: GOOD });
   }
+  if (req.method === 'GET' && /[?&]test=1/.test(req.url || '')) {
+    // tries a tiny text question on a few models at once: status, seconds, and Google's error text (no secrets)
+    const list = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
+    const one = async model => {
+      const t = Date.now(); let st = 0, msg = '';
+      for (const g of [{ thinkingConfig: { thinkingBudget: 0 } }, { thinkingConfig: { thinkingLevel: 'low' } }, {}]) {
+        try {
+          const r = await post(key, model, { contents: [{ parts: [{ text: 'Reply with the single word OK' }] }], generationConfig: g }, 20000);
+          st = r.status; const txt = await r.text(); msg = r.ok ? 'ok' : (txt.match(/"message":\s*"([^"]{0,160})/) || [, txt.slice(0, 160)])[1];
+          if (st !== 400) break;
+        } catch (e) { st = e && e.name === 'AbortError' ? 'timeout' : 'fail'; msg = String(e && e.message || '').slice(0, 120); break; }
+      }
+      return { model, status: st, seconds: Math.round((Date.now() - t) / 100) / 10, msg };
+    };
+    return res.status(200).json(await Promise.all(list.map(one)));
+  }
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
   if (!key) return res.status(500).json({ error: 'قراءة الفاتورة مش متفعّلة دلوقتي، ضيف الأصناف بإيدك', code: 'nokey' });
