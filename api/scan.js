@@ -29,7 +29,7 @@ Rules:
 - Service (خدمة / رسوم خدمة / service charge): same rule, service_percent or service_amount.
 - delivery: delivery fee amount (توصيل / ديليفري), or null.
 - total: the final total printed on the receipt, or null.
-- Write numbers as plain numbers (convert Arabic digits). Ignore anything that is not food, drink or one of these fees.
+- Write numbers as plain numbers (convert Arabic digits). Careful: the Arabic-Indic ZERO "٠" is a small dot that sits at mid height, like a period. It is a digit, never a decimal point: "٣٨٠" = 380, "١٠٠٠" = 1000, "٢٤٠" = 240. The Arabic decimal separator is "٫" (or a comma), so "١٥٦٫٨٠" = 156.80. Egyptian menu prices are almost always whole pounds in the tens or hundreds, so a dish read as 38 or 29 is probably 380 or 290. Check that the items add up to the printed subtotal and fix any dropped zeros. Ignore anything that is not food, drink or one of these fees.
 - If the photo is not a receipt or cannot be read, return {"items":[]}.`;
 }
 
