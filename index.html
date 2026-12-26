@@ -1317,7 +1317,7 @@ function rcPeopleBox() {
 }
 function rcExtras() {
   const d = rcDraft();
-  const f = (label, key, unit, toggle) => { const m = d[key + 'Mode'] === 'amt'; return `<div class="row" style="gap:10px"><span class="price" style="background:#fff;border:1px solid var(--line)"><input id="rcx-${key}" data-rcx="${key}" inputmode="decimal" value="${esc(d[key] ? toAr(d[key]) : '')}" placeholder="٠"><span>${toggle ? (m ? 'ج' : '٪') : unit}</span></span><span class="stack" style="gap:6px;align-items:flex-end"><b>${label}</b>${toggle ? modeToggle(key, m ? 'amt' : 'pct', 'data-rcmode') : ''}${key === 'tax' && !m ? baseToggle(d.taxBase, 'data-rcbase') : ''}</span></div>`; };
+  const f = (label, key, unit, toggle) => { const m = d[key + 'Mode'] === 'amt'; return `<div class="row" style="gap:10px"><span class="price" style="background:#fff;border:1px solid var(--line)"><input id="rcx-${key}" data-rcx="${key}" inputmode="decimal" value="${esc(d[key] ? toAr(d[key]) : '')}" placeholder="٠"><span>${toggle ? (m ? 'ج' : '٪') : unit}</span></span><span class="stack" style="gap:6px;align-items:flex-start"><b>${label}</b>${toggle ? modeToggle(key, m ? 'amt' : 'pct', 'data-rcmode') : ''}${key === 'tax' && !m ? baseToggle(d.taxBase, 'data-rcbase') : ''}</span></div>`; };
   const food = rcFood(); const calc = rcCalc();
   return `<div class="card stack" style="gap:10px">
     <div class="row"><b class="num" id="rc-food">${egp(food)}</b><b>الأكل</b></div>
@@ -1486,7 +1486,7 @@ function modeToggle(key, mode, attr) {
 }
 function modeRow(label, key, b) {
   const mode = b[key + 'Mode'] === 'amt' ? 'amt' : 'pct';
-  return `<div class="card row" style="padding:10px 12px 10px 16px;gap:10px"><span class="price" style="background:#fff;border:1px solid var(--line)"><input id="b-${key}" data-bind="bill.${key}" data-live="1" inputmode="decimal" value="${esc(b[key] ? toAr(b[key]) : '')}" placeholder="٠"><span>${mode === 'amt' ? 'ج' : '٪'}</span></span><span class="stack" style="gap:6px;align-items:flex-end;text-align:right"><b>${label}</b>${modeToggle(key, mode, 'data-billmode')}${key === 'tax' && mode !== 'amt' ? baseToggle(b.taxBase, 'data-billbase') : ''}</span></div>`;
+  return `<div class="card row" style="padding:10px 12px 10px 16px;gap:10px"><span class="price" style="background:#fff;border:1px solid var(--line)"><input id="b-${key}" data-bind="bill.${key}" data-live="1" inputmode="decimal" value="${esc(b[key] ? toAr(b[key]) : '')}" placeholder="٠"><span>${mode === 'amt' ? 'ج' : '٪'}</span></span><span class="stack" style="gap:6px;align-items:flex-start;text-align:start"><b>${label}</b>${modeToggle(key, mode, 'data-billmode')}${key === 'tax' && mode !== 'amt' ? baseToggle(b.taxBase, 'data-billbase') : ''}</span></div>`;
 }
 root.addEventListener('click', e => {
   const t = e.target.closest('button'); if (!t) return;
