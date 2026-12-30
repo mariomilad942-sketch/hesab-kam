@@ -752,7 +752,7 @@ function color(i) { return COLORS[i % COLORS.length]; }
 function initial(name) { const t = String(name || '؟').trim(); return t ? t[0] : '؟'; }
 function avatar(name, i, cls = '') { const c = color(i); return `<span class="avatar ${cls}" style="background:${c};color:${darkText(c) ? '#17120E' : '#fff'}">${esc(initial(name))}</span>`; }
 function role() { return S.code && me.sessions[S.code] ? me.sessions[S.code].role : null; }
-function myOrder() { const id = S.code && me.sessions[S.code] && me.sessions[S.code].orderId; return S.orders.find(o => o.id === id) || S.orders.find(o => o.id === 'r_' + me.device) || null; }
+function myOrder() { const id = S.code && me.sessions[S.code] && me.sessions[S.code].orderId; return S.orders.find(o => o.id === id) || S.orders.find(o => o.id === 'r_' + S.code + '_' + me.device) || null; }
 function orderedOrders() { return [...S.orders].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)); }
 function orderIndex(o) { return orderedOrders().indexOf(o); }
 function remember(code, data) { me.sessions[code] = { ...(me.sessions[code] || {}), ...data, at: Date.now() }; saveMe(); S.liveAt = 0; }
@@ -1331,6 +1331,7 @@ function rcExtras() {
 function ipIsLink(v) { return /^https?:\/\//i.test(String(v || '').trim()); }
 function ipShow(v) { return ipIsLink(v) ? 'لينك إنستاباي' : toAr(v); }
 function ipButtons(v, cls = 'btn white') { if (!v) return ''; return ipIsLink(v) ? `<a class="${cls}" href="${esc(String(v).trim())}" target="_blank" rel="noopener" style="text-decoration:none">ادفع على إنستاباي ↗</a>` : `<button class="${cls}" data-copy="${esc(v)}">انسخ رقم إنستاباي</button>`; }
+function claimId(dev) { return 'c_' + S.code + '_' + dev; }
 function rcFeesOf(src) { return { tax: num(src.tax), service: num(src.service), taxMode: src.taxMode === 'amt' ? 'amt' : 'pct', taxBase: src.taxBase === 'fs' ? 'fs' : 'food', serviceMode: src.serviceMode === 'amt' ? 'amt' : 'pct', delivery: num(src.delivery), deliverySplit: 'prop', discount: 0, extras: [], split: 'prop' }; }
 function claimRows() { return (S.claims || []).filter(c => c && Array.isArray(c.keys)); }
 function claimersOf(key) { return claimRows().filter(c => c.keys.includes(key)); }
@@ -1353,7 +1354,7 @@ function claimTotals(share) {
 function hostUnitCard(u) {
   const s = S.session; const who = claimersOf(u.key); const rows = claimRows();
   const hostRow = rows.find(c => c.device === me.device);
-  const people = [{ id: 'c_' + me.device, name: 'أنا', on: !!(hostRow && hostRow.keys.includes(u.key)) }, ...rows.filter(c => c.device !== me.device).map(c => ({ id: c.id, name: c.name, on: c.keys.includes(u.key), off: c.offline }))];
+  const people = [{ id: claimId(me.device), name: 'أنا', on: !!(hostRow && hostRow.keys.includes(u.key)) }, ...rows.filter(c => c.device !== me.device).map(c => ({ id: c.id, name: c.name, on: c.keys.includes(u.key), off: c.offline }))];
   return `<div class="card stack" style="gap:8px;${who.length ? '' : 'border:1.5px dashed var(--orange)'}">
     <div class="row" style="gap:10px"><b class="num">${egp(u.unit)}</b><span class="row" style="gap:8px;justify-content:flex-end"><b>${esc(u.n || 'صنف')}</b>${u.q > 1 ? `<span class="pill" style="background:var(--ink);color:#fff;border-radius:8px">${toAr(u.k + 1)} من ${toAr(u.q)}</span>` : ''}</span></div>
     <div class="chips">${people.map(p => `<button type="button" class="chip" style="padding:7px 12px" data-claimfor="${esc(p.id)}" data-key="${esc(u.key)}" aria-pressed="${p.on}">${p.on ? '✓ ' : ''}${esc(p.name)}${p.off ? ' 📵' : ''}</button>`).join('')}</div>
@@ -1363,14 +1364,14 @@ function hostUnitCard(u) {
 async function claimFor(id, key) {
   const s = S.session; if (!s || !s.rcShare) return; S.claims = S.claims || [];
   let row = S.claims.find(c => c.id === id);
-  if (!row && id === 'c_' + me.device) { row = { id, kind: 'claim', device: me.device, name: s.hostName, keys: [], at: Date.now() }; S.claims.push(row); }
+  if (!row && id === claimId(me.device)) { row = { id, kind: 'claim', device: me.device, name: s.hostName, keys: [], at: Date.now() }; S.claims.push(row); }
   if (!row) return;
   row.keys = row.keys.includes(key) ? row.keys.filter(k => k !== key) : [...row.keys, key]; row.at = Date.now(); render();
   try { const st = await storeP; await st.saveOrder(S.code, { ...row }); } catch (e) { console.warn(e); toast('مقدرناش نحفظ، جرّب تاني'); }
 }
 async function addOffline() {
   const el = document.getElementById('rc-off'); const n = (el && el.value || '').trim(); if (!n) { toast('اكتب اسمه الأول'); return; }
-  const dev = 'x' + uid(11); const row = { id: 'c_' + dev, kind: 'claim', device: dev, name: n, keys: [], offline: true, at: Date.now() };
+  const dev = 'x' + uid(11); const row = { id: claimId(dev), kind: 'claim', device: dev, name: n, keys: [], offline: true, at: Date.now() };
   S.claims = [...(S.claims || []), row]; S.rcOff = ''; render();
   try { const st = await storeP; await st.saveOrder(S.code, row); toast('اتضاف ' + n + '، اختار أكله من تحت'); } catch (e) { toast('مقدرناش نضيفه'); }
 }
@@ -1381,7 +1382,7 @@ root.addEventListener('click', e => {
   const d = e.target.closest('[data-rcpaymode]'); if (d) { e.stopPropagation(); const r = rcDraft(); r.payMode = d.dataset.rcpaymode; return render(); }
 }, true);
 async function setClaimPay(m) {
-  const s = S.session; if (!s) return; const reg = me.sessions[S.code] || {}; const id = 'c_' + me.device; S.claims = S.claims || [];
+  const s = S.session; if (!s) return; const reg = me.sessions[S.code] || {}; const id = claimId(me.device); S.claims = S.claims || [];
   let row = S.claims.find(c => c.id === id); if (!row) { row = { id, kind: 'claim', device: me.device, name: reg.name || me.name || 'ضيف', keys: [], at: Date.now() }; S.claims.push(row); }
   row.pay = m; render();
   try { const st = await storeP; await st.saveOrder(S.code, { ...row }); } catch (e) { console.warn(e); }
@@ -1399,7 +1400,7 @@ async function toggleClaim(key) {
   const s = S.session; if (!s || !s.rcShare) return;
   const reg = me.sessions[S.code] || {}; const host = reg.role === 'host';
   const name = host ? s.hostName : (reg.name || me.name || 'ضيف');
-  const id = 'c_' + me.device; S.claims = S.claims || [];
+  const id = claimId(me.device); S.claims = S.claims || [];
   let row = S.claims.find(c => c.id === id);
   if (!row) { row = { id, kind: 'claim', device: me.device, name, keys: [], at: Date.now() }; S.claims.push(row); }
   row.keys = row.keys.includes(key) ? row.keys.filter(k => k !== key) : [...row.keys, key]; row.name = name; row.at = Date.now();
@@ -1480,7 +1481,7 @@ async function rcShareDone(st) {
     who.forEach((dv, i) => add(dv, k > 1 ? u.n + ' (÷' + toAr(k) + ')' : u.n, shares[i]));
   }
   let t0 = Date.now();
-  for (const dv of devs) await st.saveOrder(S.code, { id: 'r_' + dv, name: nameOf[dv], items: items[dv] || [], status: 'active', by: dv === s.hostDevice ? 'host' : 'member', device: dv, paid: false, method: null, claim: null, createdAt: t0++ });
+  for (const dv of devs) await st.saveOrder(S.code, { id: 'r_' + S.code + '_' + dv, name: nameOf[dv], items: items[dv] || [], status: 'active', by: dv === s.hostDevice ? 'host' : 'member', device: dv, paid: false, method: null, claim: null, createdAt: t0++ });
   const bill = { ...share.fees, extras: [] };
   await st.patchSession(S.code, { bill, status: 'billed', people: devs.map(dv => nameOf[dv]), rcShare: { ...share, done: true } });
   S.rcShareAsk = false; S.draft.rc = null; S.view = { tab: 'person', filter: 'all' }; go('result');
